@@ -137,6 +137,7 @@ def apply_match_overrides(
             _apply_action(
                 str(action.get("path") or ""),
                 action.get("value"),
+                op=str(action.get("op") or "set"),
                 body=working,
                 headers=headers,
             )
@@ -234,10 +235,15 @@ def _apply_action(
     path: str,
     value: Any,
     *,
+    op: str,
     body: dict[str, Any],
     headers: dict[str, str],
 ) -> None:
     kind, rest = parse_match_path(validate_action_path(path))
+    if op not in {"set", "remove"}:
+        raise MatchOverrideError(f"unsupported action op: {op}")
+    if op == "remove" and kind != "body":
+        raise MatchOverrideError("remove actions require a body path")
     if kind == "header":
         name = str(rest)
         _set_header(headers, name, value)
@@ -247,10 +253,15 @@ def _apply_action(
     for key in keys[:-1]:
         existing = current.get(key)
         if not isinstance(existing, dict):
+            if op == "remove":
+                return
             existing = {}
             current[key] = existing
         current = existing
-    current[keys[-1]] = deepcopy(value)
+    if op == "remove":
+        current.pop(keys[-1], None)
+    else:
+        current[keys[-1]] = deepcopy(value)
 
 
 def _set_header(headers: dict[str, str], key: str, value: Any) -> None:

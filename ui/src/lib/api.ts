@@ -74,7 +74,8 @@ export type MatchCondition =
 
 export type MatchAction = {
   path: string;
-  value: unknown;
+  op?: "set" | "remove";
+  value?: unknown;
 };
 
 export type MatchOverrideRule = {

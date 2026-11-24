@@ -180,6 +180,89 @@ def test_creates_intermediate_body_objects() -> None:
     assert body == {"reasoning": {"effort": "xhigh"}}
 
 
+def test_remove_body_field_and_leave_empty_parent() -> None:
+    body, _ = apply_match_overrides(
+        [
+            {
+                "if": {"all": []},
+                "then": [
+                    {"path": "body.reasoning.effort", "op": "remove"},
+                    {"path": "body.missing.child", "op": "remove"},
+                    {"path": "body.scalar.child", "op": "remove"},
+                ],
+            }
+        ],
+        channel_id="c",
+        inbound_headers=None,
+        body={"reasoning": {"effort": "high"}, "scalar": 1},
+    )
+    assert body == {"reasoning": {}, "scalar": 1}
+
+
+def test_removed_field_is_visible_to_later_rules() -> None:
+    body, _ = apply_match_overrides(
+        [
+            {
+                "if": {"all": []},
+                "then": [{"path": "body.enable_thinking", "op": "remove"}],
+            },
+            {
+                "if": {
+                    "path": "body.enable_thinking",
+                    "op": "is_not",
+                    "value": True,
+                },
+                "then": [{"path": "body.reasoning_effort", "value": "high"}],
+            },
+        ],
+        channel_id="c",
+        inbound_headers=None,
+        body={"enable_thinking": True},
+    )
+    assert body == {"reasoning_effort": "high"}
+
+
+def test_remove_action_model_roundtrip_and_legacy_set_serialization() -> None:
+    rule = MatchOverrideRule.model_validate(
+        {
+            "if": {"all": []},
+            "then": [
+                {"path": "body.legacy", "value": None},
+                {"path": "body.enable_thinking", "op": "remove"},
+            ],
+        }
+    )
+    assert rule.model_dump()["then"] == [
+        {"path": "body.legacy", "value": None},
+        {"path": "body.enable_thinking", "op": "remove"},
+    ]
+
+
+def test_remove_action_rejects_headers() -> None:
+    with pytest.raises(ValueError, match="remove actions require a body path"):
+        MatchAction.model_validate({"path": "header.User-Agent", "op": "remove"})
+
+
+def test_outbound_request_removes_field_before_send() -> None:
+    body, _ = _pipeline(
+        client_protocol=ProtocolKind.OPENAI_CHAT,
+        channel_protocol=ProtocolKind.OPENAI_CHAT,
+        channel_id="c",
+        body={
+            "model": "deepseek-v4-flash",
+            "messages": [{"role": "user", "content": "hi"}],
+            "enable_thinking": True,
+        },
+        rules=[
+            {
+                "if": {"all": []},
+                "then": [{"path": "body.enable_thinking", "op": "remove"}],
+            }
+        ],
+    )
+    assert "enable_thinking" not in body
+
+
 def test_rule_model_roundtrip() -> None:
     rule = MatchOverrideRule.model_validate(
         {

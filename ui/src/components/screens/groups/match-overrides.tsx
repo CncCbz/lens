@@ -173,7 +173,11 @@ export function MatchOverridesEditor({
                         ...item,
                         then: [
                           ...item.then,
-                          { path: "body.reasoning_effort", value: "" },
+                          {
+                            path: "body.reasoning_effort",
+                            op: "set",
+                            value: "",
+                          },
                         ],
                       }
                     : item,
@@ -388,18 +392,46 @@ function ActionRow({
 }) {
   return (
     <div className="flex items-center gap-2">
+      <Select
+        value={action.op}
+        onValueChange={(op) => {
+          const nextOp = op as "set" | "remove";
+          onChange({
+            ...action,
+            op: nextOp,
+            path:
+              nextOp === "remove" && !action.path.startsWith("body.")
+                ? "body.reasoning_effort"
+                : action.path,
+          });
+        }}
+      >
+        <SelectTrigger className="w-28 shrink-0">
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          <SelectItem value="set">
+            {locale === "zh-CN" ? "设置" : "Set"}
+          </SelectItem>
+          <SelectItem value="remove">
+            {locale === "zh-CN" ? "删除" : "Remove"}
+          </SelectItem>
+        </SelectContent>
+      </Select>
       <div className="grid min-w-0 flex-1 grid-cols-1 gap-2 sm:grid-cols-2">
         <PathInput
           value={action.path}
           onChange={(path) => onChange({ ...action, path })}
         />
-        <Input
-          value={action.value}
-          onChange={(event) =>
-            onChange({ ...action, value: event.target.value })
-          }
-          placeholder={locale === "zh-CN" ? "值" : "Value"}
-        />
+        {action.op === "set" ? (
+          <Input
+            value={action.value}
+            onChange={(event) =>
+              onChange({ ...action, value: event.target.value })
+            }
+            placeholder={locale === "zh-CN" ? "值" : "Value"}
+          />
+        ) : null}
       </div>
       <Button type="button" variant="ghost" size="icon-xs" onClick={onRemove}>
         <X />

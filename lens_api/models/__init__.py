@@ -817,12 +817,28 @@ class MatchCondition(StrictBaseModel):
 
 class MatchAction(StrictBaseModel):
     path: str
+    op: Literal["set", "remove"] = "set"
     value: Any = None
 
     @field_validator("path")
     @classmethod
     def validate_path(cls, value: str) -> str:
         return validate_action_path(value)
+
+    @model_serializer
+    def serialize(self) -> dict[str, Any]:
+        result: dict[str, Any] = {"path": self.path}
+        if self.op != "set":
+            result["op"] = self.op
+        if self.op == "set":
+            result["value"] = self.value
+        return result
+
+    @model_validator(mode="after")
+    def validate_remove_path(self) -> "MatchAction":
+        if self.op == "remove" and not self.path.startswith("body."):
+            raise ValueError("remove actions require a body path")
+        return self
 
 
 class MatchOverrideRule(StrictBaseModel):

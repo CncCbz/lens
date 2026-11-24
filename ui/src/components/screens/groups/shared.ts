@@ -49,6 +49,7 @@ export type MatchNodeForm = MatchLeafForm | MatchBoolForm;
 
 export type MatchActionForm = {
   path: string;
+  op: "set" | "remove";
   value: string;
 };
 
@@ -529,7 +530,7 @@ export function emptyMatchLeaf(): MatchLeafForm {
 export function emptyMatchRule(): MatchRuleForm {
   return {
     if: { type: "all", children: [emptyMatchLeaf()] },
-    then: [{ path: "body.reasoning_effort", value: "" }],
+    then: [{ path: "body.reasoning_effort", op: "set", value: "" }],
   };
 }
 
@@ -597,7 +598,13 @@ function conditionFromForm(node: MatchNodeForm): MatchCondition {
 
 function actionFromForm(action: MatchActionForm): MatchAction {
   const path = action.path.trim();
-  return { path, value: parseMatchValue(action.value, path) };
+  return {
+    path,
+    op: action.op,
+    ...(action.op === "set"
+      ? { value: parseMatchValue(action.value, path) }
+      : {}),
+  };
 }
 
 function ruleToForm(rule: MatchOverrideRule): MatchRuleForm {
@@ -605,6 +612,7 @@ function ruleToForm(rule: MatchOverrideRule): MatchRuleForm {
     if: conditionToForm(rule.if),
     then: rule.then.map((action) => ({
       path: action.path,
+      op: action.op ?? "set",
       value: matchValueToInput(action.value),
     })),
   };
