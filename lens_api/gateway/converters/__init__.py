@@ -382,11 +382,19 @@ def _clean_foreign_message(
     return result
 
 
-def _clean_foreign_chat(body: dict[str, Any], target: ProtocolKind) -> dict[str, Any]:
+def _clean_foreign_chat(
+    body: dict[str, Any],
+    target: ProtocolKind,
+    *,
+    flatten_responses_reasoning: bool = True,
+) -> dict[str, Any]:
     result = _without_transport_metadata(deepcopy(body))
-    plain = (
-        target in {ProtocolKind.ANTHROPIC, ProtocolKind.BEDROCK_CONVERSE_STREAM}
-        or wire_protocol(target) == ProtocolKind.OPENAI_RESPONSES
+    plain = target in {
+        ProtocolKind.ANTHROPIC,
+        ProtocolKind.BEDROCK_CONVERSE_STREAM,
+    } or (
+        flatten_responses_reasoning
+        and wire_protocol(target) == ProtocolKind.OPENAI_RESPONSES
     )
     messages = result.get("messages")
     if isinstance(messages, list):
@@ -446,7 +454,9 @@ async def _clean_foreign_stream(
                             # Keep only this event's new text; the completed block
                             # also repeats the deltas sent in earlier events.
                             block["thinking"] = text if isinstance(text, str) else ""
-        yield format_sse_event(None, _clean_foreign_chat(event, target))
+        yield format_sse_event(
+            None, _clean_foreign_chat(event, target, flatten_responses_reasoning=False)
+        )
     yield format_sse_event(None, "[DONE]")
 
 
@@ -591,6 +601,7 @@ def convert_response(
         chat_body = _clean_foreign_chat(
             _TO_CHAT_RESPONSE[channel_protocol](response_data, original_model),
             client_protocol,
+            flatten_responses_reasoning=False,
         )
         converted = _FROM_CHAT_RESPONSE[client_protocol](chat_body, original_model)
     elif channel_protocol == ProtocolKind.OPENAI_CHAT:

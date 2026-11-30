@@ -9,10 +9,16 @@ from typing import Any
 
 import pytest
 
-from lens_api.gateway.converters._shared import _parse_sse_stream
+from lens_api.gateway.converters import (
+    convert_request,
+    convert_response,
+    convert_stream_iterator,
+)
 from lens_api.gateway.converters.chat_to_responses import (
     responses_stream_to_chat_stream,
 )
+from lens_api.gateway.converters._shared import _parse_sse_stream
+from lens_api.models import ProtocolKind
 from lens_api.gateway.converters.provider_variants import (
     chat_request_to_mistral,
     chat_response_to_mistral,
@@ -24,6 +30,51 @@ from lens_api.gateway.converters.provider_variants import (
     normalize_azure_responses_request,
     normalize_codex_request,
 )
+
+
+def test_anthropic_cache_blocks_normalize_for_mistral() -> None:
+    converted = convert_request(
+        ProtocolKind.ANTHROPIC,
+        ProtocolKind.MISTRAL_CONVERSATIONS,
+        {
+            "model": "client-model",
+            "system": [
+                {
+                    "type": "text",
+                    "text": "System instructions",
+                    "cache_control": {"type": "ephemeral"},
+                }
+            ],
+            "messages": [
+                {
+                    "role": "user",
+                    "content": [
+                        {
+                            "type": "text",
+                            "text": "Hello",
+                            "cache_control": {"type": "ephemeral"},
+                        }
+                    ],
+                }
+            ],
+            "tools": [
+                {
+                    "name": "lookup",
+                    "description": "Look up data",
+                    "input_schema": {"type": "object"},
+                    "cache_control": {"type": "ephemeral"},
+                }
+            ],
+            "cache_control": {"type": "ephemeral"},
+        },
+        "upstream-model",
+    )
+    assert converted["messages"][0] == {
+        "role": "system",
+        "content": "System instructions",
+    }
+    assert converted["messages"][1]["content"] == "Hello"
+    assert "cache_control" not in json.dumps(converted)
 
 
 async def _source(
@@ -614,3 +665,73 @@ def test_mistral_stream_assigns_indices_to_parallel_calls() -> None:
     assert [
         call["index"] for call in native[0]["choices"][0]["delta"]["tool_calls"]
     ] == [0, 1]
+
+
+def test_mistral_response_to_responses_keeps_thinking_out_of_answer() -> None:
+    body = {
+        "choices": [
+            {
+                "index": 0,
+                "finish_reason": "stop",
+                "message": {
+                    "role": "assistant",
+                    "content": [
+                        _thinking("private"),
+                        {"type": "text", "text": "answer"},
+                    ],
+                },
+            }
+        ]
+    }
+    result = json.loads(
+        convert_response(
+            ProtocolKind.OPENAI_RESPONSES,
+            ProtocolKind.MISTRAL_CONVERSATIONS,
+            json.dumps(body).encode(),
+            "client-model",
+        )
+    )
+    assert [item["type"] for item in result["output"]] == ["reasoning", "message"]
+    reasoning, message = result["output"]
+    assert reasoning["summary"][0]["text"] == "private"
+    assert reasoning["content"][0]["text"] == "private"
+    assert message["content"][0]["text"] == "answer"
+
+
+def test_mistral_stream_to_responses_keeps_thinking_in_reasoning_events() -> None:
+    payloads = [
+        {
+            "choices": [
+                _choice({"content": [_thinking("private")]}, finish=None),
+            ]
+        },
+        {"choices": [_choice({"content": "answer"}, finish=None)]},
+        {"choices": [_choice({}, finish="stop")]},
+    ]
+    events = _run(
+        convert_stream_iterator(
+            ProtocolKind.OPENAI_RESPONSES,
+            ProtocolKind.MISTRAL_CONVERSATIONS,
+            _source(payloads),
+            "client-model",
+        )
+    )
+    added = [e for e in events if e["type"] == "response.output_item.added"]
+    assert [e["item"]["type"] for e in added] == ["reasoning", "message"]
+    assert (
+        "".join(
+            e["delta"] for e in events if e["type"] == "response.reasoning_text.delta"
+        )
+        == "private"
+    )
+    assert (
+        "".join(
+            e["delta"] for e in events if e["type"] == "response.output_text.delta"
+        )
+        == "answer"
+    )
+    completed = next(e["response"] for e in events if e["type"] == "response.completed")
+    reasoning_item = next(i for i in completed["output"] if i["type"] == "reasoning")
+    message_item = next(i for i in completed["output"] if i["type"] == "message")
+    assert reasoning_item["summary"][0]["text"] == "private"
+    assert message_item["content"][0]["text"] == "answer"

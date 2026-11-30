@@ -278,6 +278,10 @@ def chat_response_to_responses(
     incomplete_details = _chat_finish_to_incomplete_details(finish_reason)
 
     output: list[dict[str, Any]] = _native_reasoning_items(message)
+    if not output:
+        derived = _chat_reasoning_item(message)
+        if derived is not None:
+            output.append(derived)
     msg_item: dict[str, Any] = {
         "id": f"msg_{uuid.uuid4().hex[:24]}",
         "type": "message",
@@ -1327,6 +1331,37 @@ def _native_reasoning_items(message: dict[str, Any]) -> list[dict[str, Any]]:
         and item["id"]
         and isinstance(item.get("summary"), list)
     ]
+
+
+def _chat_reasoning_item(message: dict[str, Any]) -> dict[str, Any] | None:
+    """Rebuild a Responses reasoning item from a chat message's reasoning.
+
+    Opaque providers (Mistral, Bedrock, pi) hand their thinking over as
+    reasoning_content/reasoning_blocks, which have no Responses item of their
+    own. Without this they either vanish or leak into the visible answer.
+    """
+    text = message.get("reasoning_content")
+    if not isinstance(text, str) or not text:
+        text = message.get("reasoning")
+    if not isinstance(text, str) or not text:
+        blocks = message.get("reasoning_blocks")
+        if isinstance(blocks, list):
+            text = "".join(
+                block["thinking"]
+                for block in blocks
+                if isinstance(block, dict)
+                and block.get("type") == "thinking"
+                and isinstance(block.get("thinking"), str)
+            )
+    if not isinstance(text, str) or not text:
+        return None
+    return {
+        "id": f"rs_{uuid.uuid4().hex[:24]}",
+        "type": "reasoning",
+        "status": "completed",
+        "summary": [{"type": "summary_text", "text": text}],
+        "content": [{"type": "reasoning_text", "text": text}],
+    }
 
 
 def _responses_reasoning_text(item: dict[str, Any]) -> str:
