@@ -576,7 +576,7 @@ export function ChannelsScreen() {
 
   function openBatchModelTestDialog() {
     setBatchTestPromptMode("0");
-    setBatchTestPrompt(modelTestPrompts[0] || "");
+    setBatchTestPrompt(modelTestPrompts[0]?.prompt ?? "");
     setBatchTestProtocolByKey({});
     setBatchTestRows([]);
     setBatchModelTestOpen(true);
@@ -588,7 +588,7 @@ export function ChannelsScreen() {
     if (value === "custom") {
       return;
     }
-    setBatchTestPrompt(modelTestPrompts[Number(value)] || "");
+    setBatchTestPrompt(modelTestPrompts[Number(value)]?.prompt ?? "");
   }
 
   function changeBatchTestPrompt(value: string) {
@@ -1622,7 +1622,7 @@ export function ChannelsScreen() {
     setModelTestTarget({ protocolConfigIndex, modelIndex });
     setModelTestProtocol(protocols[0]);
     setModelTestPromptMode("0");
-    setModelTestPrompt(modelTestPrompts[0] || "");
+    setModelTestPrompt(modelTestPrompts[0]?.prompt ?? "");
     setModelTestResult(null);
   }
 
@@ -1638,7 +1638,7 @@ export function ChannelsScreen() {
     if (value === "custom") {
       return;
     }
-    const prompt = modelTestPrompts[Number(value)];
+    const prompt = modelTestPrompts[Number(value)]?.prompt;
     if (prompt) {
       setModelTestPrompt(prompt);
     }

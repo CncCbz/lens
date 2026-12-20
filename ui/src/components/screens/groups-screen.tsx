@@ -1129,7 +1129,7 @@ export function GroupsScreen() {
     setModelTestTarget({ protocolConfigIndex: 0, modelIndex: 0 });
     setModelTestProtocol(protocols[0]);
     setModelTestPromptMode("0");
-    setModelTestPrompt(modelTestPrompts[0] || "");
+    setModelTestPrompt(modelTestPrompts[0]?.prompt ?? "");
     setModelTestResult(null);
   }
 
@@ -1145,7 +1145,7 @@ export function GroupsScreen() {
     setModelTestPromptMode(value);
     if (value === "custom") return;
 
-    const prompt = modelTestPrompts[Number(value)];
+    const prompt = modelTestPrompts[Number(value)]?.prompt;
     if (prompt) {
       setModelTestPrompt(prompt);
     }

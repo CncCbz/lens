@@ -6,11 +6,13 @@ import { toast } from "sonner";
 import {
   FileCode,
   Palette,
+  Plus,
   RotateCcw,
   Save,
   ServerCog,
   ShieldAlert,
   TestTubeDiagonal,
+  Trash2,
   UserRound,
   TimerReset,
 } from "lucide-react";
@@ -40,6 +42,7 @@ import { titleForLocale, useI18n } from "@/lib/i18n";
 import {
   DEFAULT_MODEL_TEST_PROMPTS,
   MODEL_TEST_PROMPTS_SETTING_KEY,
+  type ModelTestPrompt,
   parseModelTestPrompts,
   serializeModelTestPrompts,
 } from "@/lib/model-test-prompts";
@@ -118,7 +121,7 @@ type DraftState = {
   siteName: string;
   siteLogoUrl: string;
   timeZone: string;
-  modelTestPrompts: string;
+  modelTestPrompts: ModelTestPrompt[];
   routerErrorPolicyConfig: RouterErrorPolicyDraft;
 };
 
@@ -147,7 +150,7 @@ const EMPTY_DRAFT: DraftState = {
   siteName: "Lens",
   siteLogoUrl: "",
   timeZone: "Asia/Shanghai",
-  modelTestPrompts: DEFAULT_MODEL_TEST_PROMPTS.join("\n"),
+  modelTestPrompts: DEFAULT_MODEL_TEST_PROMPTS.map((item) => ({ ...item })),
   routerErrorPolicyConfig: emptyErrorPolicyDraft(),
 };
 
@@ -226,7 +229,7 @@ function parseSettings(items: SettingItem[] | undefined) {
     timeZone: mapping.get(TIME_ZONE) ?? "Asia/Shanghai",
     modelTestPrompts: parseModelTestPrompts(
       mapping.get(MODEL_TEST_PROMPTS_SETTING_KEY),
-    ).join("\n"),
+    ),
     routerErrorPolicyConfig: parseErrorPolicyConfig(
       mapping.get(ROUTER_ERROR_POLICY_CONFIG),
       {
@@ -349,6 +352,34 @@ export function SettingsScreen() {
     value: DraftState[K],
   ) {
     setDraft((current) => ({ ...current, [key]: value }));
+  }
+
+  function updateModelTestPrompt(
+    index: number,
+    patch: Partial<ModelTestPrompt>,
+  ) {
+    setDraft((current) => ({
+      ...current,
+      modelTestPrompts: current.modelTestPrompts.map((item, itemIndex) =>
+        itemIndex === index ? { ...item, ...patch } : item,
+      ),
+    }));
+  }
+
+  function addModelTestPrompt() {
+    setDraft((current) => ({
+      ...current,
+      modelTestPrompts: [...current.modelTestPrompts, { name: "", prompt: "" }],
+    }));
+  }
+
+  function removeModelTestPrompt(index: number) {
+    setDraft((current) => ({
+      ...current,
+      modelTestPrompts: current.modelTestPrompts.filter(
+        (_, itemIndex) => itemIndex !== index,
+      ),
+    }));
   }
 
   async function invalidateSettingsDerived() {
@@ -865,14 +896,71 @@ export function SettingsScreen() {
                     <FieldLabel>
                       {titleForLocale(locale, "预设问题", "Preset prompts")}
                     </FieldLabel>
-                    <Textarea
-                      className="min-h-[132px]"
-                      value={draft.modelTestPrompts}
-                      onChange={(event) =>
-                        setDraftValue("modelTestPrompts", event.target.value)
-                      }
-                      placeholder={DEFAULT_MODEL_TEST_PROMPTS.join("\n")}
-                    />
+                    <div className="grid gap-2">
+                      {draft.modelTestPrompts.map((preset, index) => (
+                        <div
+                          key={index}
+                          className="grid gap-2 rounded-lg border bg-muted/20 p-3 sm:grid-cols-[180px_minmax(0,1fr)_auto] sm:items-start"
+                        >
+                          <Input
+                            value={preset.name}
+                            onChange={(event) =>
+                              updateModelTestPrompt(index, {
+                                name: event.target.value,
+                              })
+                            }
+                            placeholder={titleForLocale(locale, "名称", "Name")}
+                            aria-label={titleForLocale(
+                              locale,
+                              "预设名称",
+                              "Preset name",
+                            )}
+                          />
+                          <Textarea
+                            className="min-h-[72px]"
+                            value={preset.prompt}
+                            onChange={(event) =>
+                              updateModelTestPrompt(index, {
+                                prompt: event.target.value,
+                              })
+                            }
+                            placeholder={titleForLocale(
+                              locale,
+                              "问题",
+                              "Prompt",
+                            )}
+                            aria-label={titleForLocale(
+                              locale,
+                              "预设问题",
+                              "Preset prompt",
+                            )}
+                          />
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon-sm"
+                            aria-label={titleForLocale(
+                              locale,
+                              "删除预设",
+                              "Delete preset",
+                            )}
+                            onClick={() => removeModelTestPrompt(index)}
+                          >
+                            <Trash2 />
+                          </Button>
+                        </div>
+                      ))}
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        className="w-fit"
+                        onClick={addModelTestPrompt}
+                      >
+                        <Plus data-icon="inline-start" />
+                        {titleForLocale(locale, "添加预设", "Add preset")}
+                      </Button>
+                    </div>
                   </Field>
                 </FieldGroup>
               </SettingCard>

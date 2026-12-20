@@ -48,6 +48,10 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { ToolbarSearchInput } from "@/components/ui/toolbar-search-input";
+import {
+  modelTestPromptLabel,
+  type ModelTestPrompt,
+} from "@/lib/model-test-prompts";
 import { cn } from "@/lib/utils";
 import type {
   ModelGroup,
@@ -691,7 +695,7 @@ export function ModelTestDialog({
   target: ModelTestTarget | null;
   form: FormState;
   locale: Locale;
-  modelTestPrompts: string[];
+  modelTestPrompts: ModelTestPrompt[];
   modelTestPromptMode: string;
   modelTestPrompt: string;
   modelTestProtocol: ProtocolKind | null;
@@ -813,11 +817,9 @@ export function ModelTestDialog({
                             <SelectValue />
                           </SelectTrigger>
                           <SelectContent>
-                            {modelTestPrompts.map((_, index) => (
+                            {modelTestPrompts.map((preset, index) => (
                               <SelectItem key={index} value={String(index)}>
-                                {locale === "zh-CN"
-                                  ? `预设 ${index + 1}`
-                                  : `Preset ${index + 1}`}
+                                {modelTestPromptLabel(preset, index, locale)}
                               </SelectItem>
                             ))}
                             <SelectItem value="custom">
@@ -1022,7 +1024,7 @@ export function BatchModelTestDialog({
 }: {
   open: boolean;
   locale: Locale;
-  modelTestPrompts: string[];
+  modelTestPrompts: ModelTestPrompt[];
   batchTestPromptMode: string;
   batchTestPrompt: string;
   batchTestConcurrency: string;
@@ -1097,11 +1099,9 @@ export function BatchModelTestDialog({
                         <SelectValue />
                       </SelectTrigger>
                       <SelectContent>
-                        {modelTestPrompts.map((_, index) => (
+                        {modelTestPrompts.map((preset, index) => (
                           <SelectItem key={index} value={String(index)}>
-                            {locale === "zh-CN"
-                              ? `预设 ${index + 1}`
-                              : `Preset ${index + 1}`}
+                            {modelTestPromptLabel(preset, index, locale)}
                           </SelectItem>
                         ))}
                         <SelectItem value="custom">
