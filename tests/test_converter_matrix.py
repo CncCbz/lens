@@ -4,7 +4,7 @@ import asyncio
 import json
 from collections.abc import AsyncIterator
 
-from lens_api.gateway.converters import convert_stream_iterator
+from lens_api.gateway.converters import convert_request, convert_stream_iterator
 from lens_api.gateway.converters._shared import (
     _parse_sse_stream,
     responses_input_to_chat_messages,
@@ -492,6 +492,96 @@ def test_responses_input_to_chat_merges_parallel_function_calls() -> None:
     assert [tc["id"] for tc in assistant["tool_calls"]] == ["call_1", "call_2"]
     assert messages[1]["tool_call_id"] == "call_1"
     assert messages[2]["tool_call_id"] == "call_2"
+
+
+def test_responses_to_chat_batches_images_after_parallel_tool_results() -> None:
+    first = "data:image/png;base64,YQ=="
+    second = "https://example.org/image.png"
+    cache = {"type": "ephemeral"}
+    body = {
+        "input": [
+            {"type": "function_call", "call_id": "a", "name": "read"},
+            {"type": "function_call", "call_id": "b", "name": "read"},
+            {
+                "type": "function_call_output",
+                "call_id": "a",
+                "output": [{"type": "input_image", "image_url": first}],
+            },
+            {
+                "type": "function_call_output",
+                "call_id": "b",
+                "cache_control": cache,
+                "output": [
+                    {"type": "input_text", "text": "one"},
+                    {"type": "input_image", "image_url": {"url": second}},
+                    {"type": "input_text", "text": "two"},
+                ],
+            },
+            {"role": "user", "content": "next"},
+        ]
+    }
+    original = json.dumps(body)
+    messages = convert_request(
+        ProtocolKind.OPENAI_RESPONSES, ProtocolKind.OPENAI_CHAT, body
+    )["messages"]
+    assert [call["id"] for call in messages[0]["tool_calls"]] == ["a", "b"]
+    assert messages[1:] == [
+        {"role": "tool", "tool_call_id": "a", "content": "(see attached image)"},
+        {
+            "role": "tool",
+            "tool_call_id": "b",
+            "content": "one\ntwo",
+            "cache_control": cache,
+        },
+        {
+            "role": "user",
+            "content": [
+                {"type": "text", "text": "Attached image(s) from tool result:"},
+                {"type": "image_url", "image_url": {"url": first}},
+                {"type": "image_url", "image_url": {"url": second}},
+            ],
+        },
+        {"role": "user", "content": "next"},
+    ]
+    assert json.dumps(body) == original
+
+
+def test_responses_to_chat_tool_images_flush_per_turn_and_at_end() -> None:
+    items = []
+    for call_id in ("a", "b"):
+        items.extend(
+            [
+                {"type": "function_call", "call_id": call_id, "name": "read"},
+                {
+                    "type": "function_call_output",
+                    "call_id": call_id,
+                    "output": [
+                        {"type": "input_text", "text": "  "},
+                        {"type": "input_image", "image_url": f"https://img/{call_id}"},
+                    ],
+                },
+            ]
+        )
+    messages = responses_input_to_chat_messages(items)
+    assert [m["role"] for m in messages] == ["assistant", "tool", "user"] * 2
+    for offset, call_id in ((0, "a"), (3, "b")):
+        assert messages[offset + 1]["content"] == "(see attached image)"
+        assert messages[offset + 2]["content"][1:] == [
+            {"type": "image_url", "image_url": {"url": f"https://img/{call_id}"}}
+        ]
+
+
+def test_responses_to_chat_tool_text_never_creates_image_message() -> None:
+    for output, expected in (
+        ("ok", "ok"),
+        (" \n", "(no tool output)"),
+        ([], "(no tool output)"),
+        ([{"type": "input_text", "text": "\t"}], "(no tool output)"),
+        ([{"type": "input_text", "text": "result"}], "result"),
+    ):
+        assert responses_input_to_chat_messages(
+            [{"type": "function_call_output", "call_id": "c", "output": output}]
+        ) == [{"role": "tool", "tool_call_id": "c", "content": expected}]
 
 
 def test_responses_input_to_chat_keeps_single_tool_call_ordering() -> None:

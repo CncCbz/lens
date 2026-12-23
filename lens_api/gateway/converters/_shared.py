@@ -627,6 +627,38 @@ def responses_input_to_chat_messages(
     return messages
 
 
+def _responses_tool_content(output: Any) -> tuple[str, list[dict[str, Any]]]:
+    images: list[dict[str, Any]] = []
+    if isinstance(output, list):
+        texts: list[str] = []
+        for block in output:
+            if not isinstance(block, dict):
+                raise ValueError("Invalid Responses tool output block")
+            kind = block.get("type")
+            if kind in ("input_text", "output_text", "text"):
+                texts.append(str(block.get("text") or ""))
+            elif kind in ("input_image", "output_image", "image_url"):
+                image = block.get("image_url")
+                url = image.get("url") if isinstance(image, dict) else image
+                if not isinstance(url, str) or not url.strip():
+                    raise ValueError("Chat tool result images require an image URL")
+                part = _build_chat_image_part(url)
+                _copy_cache_control(part, block)
+                images.append(part)
+            else:
+                raise ValueError(f"Unsupported Responses tool output type: {kind}")
+        text = "\n".join(texts)
+    else:
+        text = (
+            output
+            if isinstance(output, str)
+            else json.dumps(output, ensure_ascii=False)
+        )
+    if not text.strip():
+        text = "(see attached image)" if images else "(no tool output)"
+    return text, images
+
+
 def _responses_input_to_chat_parts(
     input_items: list[dict[str, Any]],
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], str | None]:
@@ -637,6 +669,7 @@ def _responses_input_to_chat_parts(
     embedded_tools: list[dict[str, Any]] = []
     configuration_effort: str | None = None
     pending_tool_calls: list[dict[str, Any]] = []
+    pending_tool_images: list[dict[str, Any]] = []
     # pi emits one assistant turn as separate message + function_call items; Chat
     # carries both in a single assistant message, so the text stays pending until
     # the tool calls of the same turn are known.
@@ -646,6 +679,21 @@ def _responses_input_to_chat_parts(
     pending_assistant_parts: list[dict[str, Any]] = []
     pending_reasoning_items: list[dict[str, Any]] = []
     pending_assistant_cache_control: dict[str, Any] | None = None
+
+    def flush_tool_images() -> None:
+        # A user message must not split the replies to parallel tool calls.
+        if not pending_tool_images:
+            return
+        result.append(
+            {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": "Attached image(s) from tool result:"},
+                    *pending_tool_images,
+                ],
+            }
+        )
+        pending_tool_images.clear()
 
     def flush_assistant_turn() -> None:
         """Emit the pending assistant turn as one Chat message.
@@ -717,15 +765,18 @@ def _responses_input_to_chat_parts(
 
         if item_type == "function_call_output":
             flush_assistant_turn()
-            output = item.get("output", "")
+            text, images = _responses_tool_content(item.get("output", ""))
+            pending_tool_images.extend(images)
             message = {
                 "role": "tool",
                 "tool_call_id": item.get("call_id", ""),
-                "content": output,
+                "content": text,
             }
             _copy_cache_control(message, item)
             result.append(message)
             continue
+
+        flush_tool_images()
 
         if item_type == "function_call":
             # Consecutive function_call items are parallel tool calls; merge
@@ -830,6 +881,7 @@ def _responses_input_to_chat_parts(
         if not item_type and content is not None:
             result.append({"role": role or "user", "content": content})
 
+    flush_tool_images()
     flush_assistant_turn()
     return result, embedded_tools, configuration_effort
 
