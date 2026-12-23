@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import logging
+
 from sqlalchemy import case
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -27,15 +29,19 @@ from ..shared import (
     SettingEntity,
     SiteProtocolConfigEntity,
     UTC,
+    ZoneInfo,
     datetime,
     delete,
     func,
     json,
     literal,
     select,
+    timedelta,
     update,
     uuid,
 )
+
+logger = logging.getLogger(__name__)
 
 
 def _primary_attempt_field(
@@ -118,55 +124,98 @@ class RequestLogWriteMixin:
                     .values(stats_archived=0)
                 )
 
-            unarchived_stmt = (
-                select(
-                    RequestLogEntity.created_at,
-                    RequestLogEntity.success,
-                    RequestLogEntity.latency_ms,
-                    RequestLogEntity.input_tokens,
-                    RequestLogEntity.cache_read_input_tokens,
-                    RequestLogEntity.cache_write_input_tokens,
-                    RequestLogEntity.output_tokens,
-                    RequestLogEntity.total_tokens,
-                    RequestLogEntity.input_cost_usd,
-                    RequestLogEntity.output_cost_usd,
-                    RequestLogEntity.total_cost_usd,
-                )
-                .where(RequestLogEntity.stats_archived == 0)
-                .where(
-                    RequestLogEntity.lifecycle_status.in_(REQUEST_LOG_TERMINAL_STATUSES)
-                )
-                .order_by(RequestLogEntity.created_at.asc())
+            await session.commit()
+
+        first_stmt = (
+            select(func.min(RequestLogEntity.created_at))
+            .where(RequestLogEntity.stats_archived == 0)
+            .where(RequestLogEntity.lifecycle_status.in_(REQUEST_LOG_TERMINAL_STATUSES))
+        )
+        if not force:
+            first_stmt = first_stmt.where(RequestLogEntity.created_at < today_start_utc)
+        async with self._session_factory() as session:
+            first_created_at = await session.scalar(first_stmt)
+        first_day = self._to_utc_datetime(first_created_at)
+        if first_day is None:
+            return
+
+        last_day = local_now.date() if force else local_now.date() - timedelta(days=1)
+        day = first_day.astimezone(time_zone).date()
+        failures: list[str] = []
+        last_error: Exception | None = None
+        while day <= last_day:
+            day_key = day.strftime("%Y%m%d")
+            try:
+                await self._persist_request_log_day_stats(day_key, time_zone)
+            except Exception as exc:
+                logger.exception("Request log stats persist failed for %s", day_key)
+                failures.append(day_key)
+                last_error = exc
+            day += timedelta(days=1)
+        if failures:
+            raise RuntimeError(
+                "Request log stats persist failed for day(s): " + ", ".join(failures)
+            ) from last_error
+
+    @staticmethod
+    def _local_day_utc_range(
+        day_key: str, time_zone: ZoneInfo
+    ) -> tuple[datetime, datetime]:
+        local_start = datetime.strptime(day_key, "%Y%m%d").replace(tzinfo=time_zone)
+        local_end = local_start + timedelta(days=1)
+        return (
+            local_start.astimezone(UTC).replace(tzinfo=None),
+            local_end.astimezone(UTC).replace(tzinfo=None),
+        )
+
+    async def _persist_request_log_day_stats(
+        self, day_key: str, time_zone: ZoneInfo
+    ) -> None:
+        day_start_utc, day_end_utc = self._local_day_utc_range(day_key, time_zone)
+        async with self._session_factory() as session:
+            day_filters = (
+                RequestLogEntity.stats_archived == 0,
+                RequestLogEntity.lifecycle_status.in_(REQUEST_LOG_TERMINAL_STATUSES),
+                RequestLogEntity.created_at >= day_start_utc,
+                RequestLogEntity.created_at < day_end_utc,
             )
-            if not force:
-                unarchived_stmt = unarchived_stmt.where(
-                    RequestLogEntity.created_at < today_start_utc
+            daily_rows = (
+                await session.execute(
+                    select(
+                        RequestLogEntity.created_at,
+                        RequestLogEntity.success,
+                        RequestLogEntity.latency_ms,
+                        RequestLogEntity.input_tokens,
+                        RequestLogEntity.cache_read_input_tokens,
+                        RequestLogEntity.cache_write_input_tokens,
+                        RequestLogEntity.output_tokens,
+                        RequestLogEntity.total_tokens,
+                        RequestLogEntity.input_cost_usd,
+                        RequestLogEntity.output_cost_usd,
+                        RequestLogEntity.total_cost_usd,
+                    )
+                    .where(*day_filters)
+                    .order_by(RequestLogEntity.created_at.asc())
                 )
-            daily_rows = (await session.execute(unarchived_stmt)).all()
+            ).all()
 
             model_expr = func.nullif(
                 func.trim(RequestLogEntity.upstream_model_name), ""
             )
-            model_stmt = (
-                select(
-                    RequestLogEntity.created_at,
-                    model_expr,
-                    RequestLogEntity.total_tokens,
-                    RequestLogEntity.total_cost_usd,
+            model_rows = (
+                await session.execute(
+                    select(
+                        RequestLogEntity.created_at,
+                        model_expr,
+                        RequestLogEntity.total_tokens,
+                        RequestLogEntity.total_cost_usd,
+                    )
+                    .where(*day_filters)
+                    .where(RequestLogEntity.success == 1)
+                    .where(model_expr.is_not(None))
+                    .order_by(RequestLogEntity.created_at.asc())
                 )
-                .where(RequestLogEntity.stats_archived == 0)
-                .where(
-                    RequestLogEntity.lifecycle_status.in_(REQUEST_LOG_TERMINAL_STATUSES)
-                )
-                .where(RequestLogEntity.success == 1)
-                .where(model_expr.is_not(None))
-                .order_by(RequestLogEntity.created_at.asc())
-            )
-            if not force:
-                model_stmt = model_stmt.where(
-                    RequestLogEntity.created_at < today_start_utc
-                )
-            model_rows = (await session.execute(model_stmt)).all()
+            ).all()
 
             channel_id_expr = func.coalesce(RequestLogEntity.channel_id, literal("n/a"))
             channel_name_expr = func.coalesce(
@@ -174,62 +223,50 @@ class RequestLogWriteMixin:
                 RequestLogEntity.channel_id,
                 literal("n/a"),
             )
-            channel_stmt = (
-                select(
-                    RequestLogEntity.created_at,
-                    channel_id_expr,
-                    channel_name_expr,
-                    RequestLogEntity.total_tokens,
-                    RequestLogEntity.total_cost_usd,
+            channel_rows = (
+                await session.execute(
+                    select(
+                        RequestLogEntity.created_at,
+                        channel_id_expr,
+                        channel_name_expr,
+                        RequestLogEntity.total_tokens,
+                        RequestLogEntity.total_cost_usd,
+                    )
+                    .where(*day_filters)
+                    .where(RequestLogEntity.success == 1)
+                    .where(RequestLogEntity.channel_id.is_not(None))
+                    .order_by(RequestLogEntity.created_at.asc())
                 )
-                .where(RequestLogEntity.stats_archived == 0)
-                .where(
-                    RequestLogEntity.lifecycle_status.in_(REQUEST_LOG_TERMINAL_STATUSES)
-                )
-                .where(RequestLogEntity.success == 1)
-                .where(RequestLogEntity.channel_id.is_not(None))
-                .order_by(RequestLogEntity.created_at.asc())
-            )
-            if not force:
-                channel_stmt = channel_stmt.where(
-                    RequestLogEntity.created_at < today_start_utc
-                )
-            channel_rows = (await session.execute(channel_stmt)).all()
+            ).all()
 
-            dimension_stmt = (
-                select(
-                    RequestLogEntity.created_at,
-                    RequestLogEntity.channel_id,
-                    RequestLogEntity.channel_name,
-                    RequestLogEntity.upstream_model_name,
-                    RequestLogEntity.gateway_key_id,
-                    RequestLogEntity.success,
-                    RequestLogEntity.latency_ms,
-                    RequestLogEntity.first_token_latency_ms,
-                    RequestLogEntity.input_tokens,
-                    RequestLogEntity.cache_read_input_tokens,
-                    RequestLogEntity.cache_write_input_tokens,
-                    RequestLogEntity.output_tokens,
-                    RequestLogEntity.total_tokens,
-                    RequestLogEntity.input_cost_usd,
-                    RequestLogEntity.output_cost_usd,
-                    RequestLogEntity.total_cost_usd,
-                    RequestLogEntity.attempts_json,
+            dimension_rows = (
+                await session.execute(
+                    select(
+                        RequestLogEntity.created_at,
+                        RequestLogEntity.channel_id,
+                        RequestLogEntity.channel_name,
+                        RequestLogEntity.upstream_model_name,
+                        RequestLogEntity.gateway_key_id,
+                        RequestLogEntity.success,
+                        RequestLogEntity.latency_ms,
+                        RequestLogEntity.first_token_latency_ms,
+                        RequestLogEntity.input_tokens,
+                        RequestLogEntity.cache_read_input_tokens,
+                        RequestLogEntity.cache_write_input_tokens,
+                        RequestLogEntity.output_tokens,
+                        RequestLogEntity.total_tokens,
+                        RequestLogEntity.input_cost_usd,
+                        RequestLogEntity.output_cost_usd,
+                        RequestLogEntity.total_cost_usd,
+                        RequestLogEntity.attempts_json,
+                    )
+                    .where(*day_filters)
+                    .order_by(RequestLogEntity.created_at.asc())
                 )
-                .where(RequestLogEntity.stats_archived == 0)
-                .where(
-                    RequestLogEntity.lifecycle_status.in_(REQUEST_LOG_TERMINAL_STATUSES)
-                )
-                .order_by(RequestLogEntity.created_at.asc())
-            )
-            if not force:
-                dimension_stmt = dimension_stmt.where(
-                    RequestLogEntity.created_at < today_start_utc
-                )
-            dimension_rows = (await session.execute(dimension_stmt)).all()
-            dimension_gateway_key_names = await self._gateway_key_display_names_by_id(
-                session, [row.gateway_key_id for row in dimension_rows]
-            )
+            ).all()
+
+            if not (daily_rows or model_rows or channel_rows or dimension_rows):
+                return
 
             daily_buckets = self._daily_stats_by_local_bucket(daily_rows, time_zone)
             model_buckets = self._model_rows_by_local_bucket(
@@ -238,6 +275,9 @@ class RequestLogWriteMixin:
             channel_buckets = self._channel_rows_by_local_bucket(
                 channel_rows, "%Y%m%d", time_zone
             )
+            dimension_gateway_key_names = await self._gateway_key_display_names_by_id(
+                session, [row.gateway_key_id for row in dimension_rows]
+            )
             dimension_buckets = self._dimension_rows_by_local_bucket(
                 dimension_rows,
                 "%Y%m%d",
@@ -245,11 +285,55 @@ class RequestLogWriteMixin:
                 gateway_key_names=dimension_gateway_key_names,
             )
 
-            for date_value, values in sorted(daily_buckets.items()):
-                entity = await session.get(RequestLogDailyStatsEntity, date_value)
+            # Load existing aggregate rows before adding new ones so no query
+            # triggers a premature autoflush.
+            daily_entities = {
+                entity.date: entity
+                for entity in (
+                    await session.scalars(
+                        select(RequestLogDailyStatsEntity).where(
+                            RequestLogDailyStatsEntity.date == day_key
+                        )
+                    )
+                ).all()
+            }
+            model_entities = {
+                (entity.date, entity.model): entity
+                for entity in (
+                    await session.scalars(
+                        select(OverviewModelDailyStatsEntity).where(
+                            OverviewModelDailyStatsEntity.date == day_key
+                        )
+                    )
+                ).all()
+            }
+            channel_entities = {
+                (entity.date, entity.channel_id): entity
+                for entity in (
+                    await session.scalars(
+                        select(OverviewChannelDailyStatsEntity).where(
+                            OverviewChannelDailyStatsEntity.date == day_key
+                        )
+                    )
+                ).all()
+            }
+            dimension_entities = {
+                (entity.date, entity.dimension_type, entity.dimension_id): entity
+                for entity in (
+                    await session.scalars(
+                        select(OverviewDimensionDailyStatsEntity).where(
+                            OverviewDimensionDailyStatsEntity.date == day_key
+                        )
+                    )
+                ).all()
+            }
+
+            daily_values = daily_buckets.get(day_key)
+            if daily_values is not None:
+                entity = daily_entities.get(day_key)
                 if entity is None:
                     entity = RequestLogDailyStatsEntity(
-                        date=date_value,
+                        date=day_key,
                         request_count=0,
                         successful_requests=0,
                         failed_requests=0,
@@ -264,27 +348,33 @@ class RequestLogWriteMixin:
                         total_cost_usd=0.0,
                     )
                     session.add(entity)
-                entity.request_count += int(values["request_count"])
-                entity.successful_requests += int(values["successful_requests"])
-                entity.failed_requests += int(values["failed_requests"])
-                entity.wait_time_ms += int(values["wait_time_ms"])
-                entity.input_tokens += int(values["input_tokens"])
-                entity.cache_read_input_tokens += int(values["cache_read_input_tokens"])
-                entity.cache_write_input_tokens += int(
-                    values["cache_write_input_tokens"]
+                entity.request_count += int(daily_values["request_count"])
+                entity.successful_requests += int(daily_values["successful_requests"])
+                entity.failed_requests += int(daily_values["failed_requests"])
+                entity.wait_time_ms += int(daily_values["wait_time_ms"])
+                entity.input_tokens += int(daily_values["input_tokens"])
+                entity.cache_read_input_tokens += int(
+                    daily_values["cache_read_input_tokens"]
                 )
-                entity.output_tokens += int(values["output_tokens"])
-                entity.total_tokens += int(values["total_tokens"])
-                entity.input_cost_usd += float(values["input_cost_usd"])
-                entity.output_cost_usd += float(values["output_cost_usd"])
-                entity.total_cost_usd += float(values["total_cost_usd"])
+                entity.cache_write_input_tokens += int(
+                    daily_values["cache_write_input_tokens"]
+                )
+                entity.output_tokens += int(daily_values["output_tokens"])
+                entity.total_tokens += int(daily_values["total_tokens"])
+                entity.input_cost_usd += float(daily_values["input_cost_usd"])
+                entity.output_cost_usd += float(daily_values["output_cost_usd"])
+                entity.total_cost_usd += float(daily_values["total_cost_usd"])
 
-            for date_value, model, requests, total_tokens, total_cost in model_buckets:
-                key = {"date": date_value, "model": model}
-                entity = await session.get(OverviewModelDailyStatsEntity, key)
+            for _, model, requests, total_tokens, total_cost in model_buckets:
+                key = (day_key, model)
+                entity = model_entities.get(key)
                 if entity is None:
                     entity = OverviewModelDailyStatsEntity(
-                        **key, requests=0, total_tokens=0, total_cost_usd=0.0
+                        date=day_key,
+                        model=model,
+                        requests=0,
+                        total_tokens=0,
+                        total_cost_usd=0.0,
                     )
                     session.add(entity)
                 entity.requests += int(requests)
@@ -292,18 +382,19 @@ class RequestLogWriteMixin:
                 entity.total_cost_usd += float(total_cost)
 
             for (
-                date_value,
+                _,
                 channel_id,
                 channel_name,
                 requests,
                 total_tokens,
                 total_cost,
             ) in channel_buckets:
-                key = {"date": date_value, "channel_id": channel_id}
-                entity = await session.get(OverviewChannelDailyStatsEntity, key)
+                key = (day_key, channel_id)
+                entity = channel_entities.get(key)
                 if entity is None:
                     entity = OverviewChannelDailyStatsEntity(
-                        **key,
+                        date=day_key,
+                        channel_id=channel_id,
                         channel_name=channel_name,
                         requests=0,
                         total_tokens=0,
@@ -317,15 +408,17 @@ class RequestLogWriteMixin:
                     entity.channel_name = channel_name
 
             for values in dimension_buckets:
-                key = {
-                    "date": values["date"],
-                    "dimension_type": values["dimension_type"],
-                    "dimension_id": values["dimension_id"],
-                }
-                entity = await session.get(OverviewDimensionDailyStatsEntity, key)
+                key = (
+                    day_key,
+                    str(values["dimension_type"]),
+                    str(values["dimension_id"]),
+                )
+                entity = dimension_entities.get(key)
                 if entity is None:
                     entity = OverviewDimensionDailyStatsEntity(
-                        **key,
+                        date=day_key,
+                        dimension_type=str(values["dimension_type"]),
+                        dimension_id=str(values["dimension_id"]),
                         dimension_name=str(values["dimension_name"]),
                         request_count=0,
                         successful_requests=0,
@@ -365,22 +458,9 @@ class RequestLogWriteMixin:
                 entity.output_cost_usd += float(values["output_cost_usd"])
                 entity.total_cost_usd += float(values["total_cost_usd"])
 
-            if daily_rows or model_rows or channel_rows or dimension_rows:
-                archive_stmt = (
-                    update(RequestLogEntity)
-                    .where(RequestLogEntity.stats_archived == 0)
-                    .where(
-                        RequestLogEntity.lifecycle_status.in_(
-                            REQUEST_LOG_TERMINAL_STATUSES
-                        )
-                    )
-                )
-                if not force:
-                    archive_stmt = archive_stmt.where(
-                        RequestLogEntity.created_at < today_start_utc
-                    )
-                await session.execute(archive_stmt.values(stats_archived=1))
-
+            await session.execute(
+                update(RequestLogEntity).where(*day_filters).values(stats_archived=1)
+            )
             await session.commit()
 
     async def create_pending_request_log(
