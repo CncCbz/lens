@@ -37,8 +37,19 @@ _CATALOG_ROW_RE = re.compile(
     r'.*?<a href="(/models/[^"]*)"',
     re.S,
 )
+_CATALOG_TABLE_ROW_RE = re.compile(r"<tr\b[^>]*>(.*?)</tr>", re.S)
+_CATALOG_MODEL_LINK_RE = re.compile(
+    r'<a\b(?=[^>]*\bhref="(/models/[^"]+)")'
+    r'(?=[^>]*\bclass="[^"]*\bmodels_modelName\b[^"]*")[^>]*>(.*?)</a>',
+    re.S,
+)
+_CATALOG_MODEL_ID_RE = re.compile(
+    r'<span\b(?=[^>]*\bclass="[^"]*\bmodels_modelId\b[^"]*")'
+    r'[^>]*>(.*?)</span>',
+    re.S,
+)
 _CONFIG_BLOCK_RE = re.compile(
-    r'<pre class="raw-data-panel"><code>(.*?)</code></pre>', re.S
+    r"<pre\b[^>]*>\s*<code\b[^>]*>(.*?)</code>\s*</pre>", re.S
 )
 _TAG_RE = re.compile(r"<[^>]+>")
 
@@ -95,6 +106,25 @@ def parse_catalog_rows(listing_html: str) -> list[dict[str, str]]:
                 "provider": html.unescape(provider).strip(),
                 "model_id": html.unescape(model_id).strip(),
                 "display_name": html.unescape(display_name).strip(),
+                "detail_path": detail_path,
+            }
+        )
+    if rows:
+        return rows
+
+    for row_html in _CATALOG_TABLE_ROW_RE.findall(listing_html):
+        link_match = _CATALOG_MODEL_LINK_RE.search(row_html)
+        model_id_match = _CATALOG_MODEL_ID_RE.search(row_html)
+        if link_match is None or model_id_match is None:
+            continue
+        detail_path, display_name = link_match.groups()
+        model_id = _TAG_RE.sub("", model_id_match.group(1))
+        path_parts = detail_path.strip("/").split("/")
+        rows.append(
+            {
+                "provider": html.unescape(path_parts[1]) if len(path_parts) > 1 else "",
+                "model_id": html.unescape(model_id).strip(),
+                "display_name": html.unescape(_TAG_RE.sub("", display_name)).strip(),
                 "detail_path": detail_path,
             }
         )
